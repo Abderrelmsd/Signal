@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RepositoryUrl>https://github.com/Abderrelmsd/Signal</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/Abderrelmsd/Signal</PackageProjectUrl>
+    <PackageId>Signal</PackageId>
+    <Description>Multi-channel notifications (email, SMS, push, in-app) on Relay: per-tenant templates via Bedrock, Twilio/FCM/SMTP adapters, queryable delivery status.</Description>
+    <RootNamespace>Signal</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.12" />
+    <PackageReference Include="Microsoft.Extensions.Options.DataAnnotations" Version="10.0.12" />
+    <PackageReference Include="Relay" Version="0.1.0" />
+    <PackageReference Include="Bedrock" Version="0.1.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Signal.Tests" />
+  </ItemGroup>
+</Project>
