@@ -1,0 +1,62 @@
+using System.Text.Json.Nodes;
+
+namespace Signal;
+
+public enum NotificationChannelType { Email, Sms, Push, InApp }
+
+public enum NotificationStatus
+{
+    /// <summary>Accepted and queued in Relay (possibly retrying).</summary>
+    Queued,
+    /// <summary>The provider accepted it.</summary>
+    Sent,
+    /// <summary>The provider (or device) confirmed delivery — set from provider callbacks.</summary>
+    Delivered,
+    /// <summary>Permanently failed (rejected by the provider, or retries exhausted).</summary>
+    Failed,
+}
+
+/// <summary>A tenant-owned template. Authoring is out of scope for Signal (Kiln/Canvas own that later); Signal resolves key + locale + data into a message.</summary>
+public sealed record NotificationTemplate(string Key, NotificationChannelType Channel, string Locale, string? Subject, string Body, bool IsHtml = false);
+
+public sealed class NotificationRequest
+{
+    public required NotificationChannelType Channel { get; init; }
+    public required string TemplateKey { get; init; }
+    /// <summary>Email address, E.164 phone number, device token, or (in-app) the user id.</summary>
+    public required string Recipient { get; init; }
+    public JsonObject? Data { get; init; }
+    /// <summary>BCP-47, e.g. "fr-CA". Falls back to language ("fr"), then the invariant "" template.</summary>
+    public string? Locale { get; init; }
+    /// <summary>Repeating a request with the same key returns the original notification instead of sending again.</summary>
+    public string? IdempotencyKey { get; init; }
+}
+
+/// <summary>A fully rendered message as handed to a channel adapter.</summary>
+public sealed record RenderedMessage(NotificationChannelType Channel, string Recipient, string? Subject, string Body, bool IsHtml, IReadOnlyDictionary<string, string> Data);
+
+public sealed record NotificationRecord(
+    Guid Id, string TenantId, NotificationChannelType Channel, string TemplateKey, string Recipient, NotificationStatus Status,
+    string? ProviderMessageId, string? Error, int Attempts, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? IdempotencyKey = null);
+
+public sealed class NotificationQuery
+{
+    public NotificationChannelType? Channel { get; init; }
+    public NotificationStatus? Status { get; init; }
+    public string? Recipient { get; init; }
+    public string? TemplateKey { get; init; }
+    public int Skip { get; init; }
+    public int Take { get; init; } = 50;
+}
+
+public sealed record InboxItem(Guid Id, string UserId, string? Title, string Body, IReadOnlyDictionary<string, string> Data, DateTimeOffset CreatedAt, DateTimeOffset? ReadAt);
+
+public class SignalException(string message) : Exception(message);
+public sealed class TemplateNotFoundException(string key, NotificationChannelType channel, string? locale)
+    : SignalException($"No {channel} template '{key}' (locale '{locale ?? "-"}') exists for this tenant.");
+public sealed class MissingTemplateVariableException(string variable) : SignalException($"The template uses '{{{{{variable}}}}}' but no such value was provided.");
+public sealed class InvalidRecipientException(NotificationChannelType channel, string recipient) : SignalException($"'{recipient}' is not a valid {channel} recipient.");
+public sealed class ChannelNotConfiguredException(NotificationChannelType channel) : SignalException($"No {channel} channel is configured.");
+
+/// <summary>Throw from a channel when retrying can't help (bad address, unregistered device…). Anything else is treated as transient.</summary>
+public sealed class ChannelPermanentException(string message, Exception? inner = null) : SignalException(message) { public Exception? Cause { get; } = inner; }
