@@ -13,8 +13,11 @@ public static class ServiceCollectionExtensions
     /// Registers Signal: <see cref="INotificationService"/>, <see cref="INotificationStatus"/>, <see cref="ITemplateStore"/>, the renderer and the Relay destination.
     /// Requires Relay (<c>AddRelay</c> + dispatcher) and Bedrock. Add channels with <c>AddSignalSmtp/Twilio/Fcm/InApp</c> and storage with <c>AddSignalBedrockData</c>.
     /// </summary>
-    public static IServiceCollection AddSignal(this IServiceCollection services)
+    public static IServiceCollection AddSignal(this IServiceCollection services, Action<SignalOptions>? configure = null)
     {
+        var options = services.AddOptions<SignalOptions>();
+        if (configure is not null) options.Configure(configure);
+        services.TryAddSingleton<ISignalUnits>(sp => new FactoryUnits(sp.GetRequiredService<ISignalDbFactory>()));
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<ITemplateRenderer, SimpleTemplateRenderer>();
         // Singletons: Relay's processor (a singleton) resolves the destination, and none of these hold per-request state — tenancy is read from the ambient context per call.
@@ -23,6 +26,23 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<INotificationService>(sp => sp.GetRequiredService<NotificationService>());
         services.TryAddSingleton<INotificationStatus>(sp => sp.GetRequiredService<NotificationService>());
         services.AddSingleton<IRelayDestination, SignalDestination>();
+        return services;
+    }
+
+    /// <summary>A template the product ships: used for a key, channel and locale when the tenant has none of its own.</summary>
+    public static IServiceCollection AddSignalTemplate(this IServiceCollection services, NotificationTemplate template) =>
+        services.AddSingleton(new ProductTemplate(template));
+
+    /// <summary>
+    /// Signal's tables through Bedrock sessions: each tenant's notifications, templates and inbox on the tenant's own cluster, in a
+    /// transaction. Call before <see cref="AddSignal"/>.
+    /// </summary>
+    public static IServiceCollection AddSignalBedrockSessions(this IServiceCollection services)
+    {
+        services.AddBedrockSessions<SignalDb>(_ => { });
+        services.AddBedrockDbContext<SignalDb>(); // the system context, for provider callbacks without a tenant
+        services.RemoveAll<ISignalUnits>();
+        services.AddSingleton<ISignalUnits, SessionUnits>();
         return services;
     }
 

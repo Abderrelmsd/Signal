@@ -124,6 +124,24 @@ public class TemplateAndRenderingTests
     }
 
     [Fact]
+    public async Task Product_templates_serve_tenants_without_their_own_and_tenants_override_them()
+    {
+        await using var env = new Env(more: s => s
+            .AddSignalTemplate(new NotificationTemplate("alert", NotificationChannelType.Email, "", "Alert: {{title}}", "{{title}}"))
+            .AddSignalTemplate(new NotificationTemplate("alert", NotificationChannelType.Email, "et", "Teade: {{title}}", "{{title}}")));
+        using (env.Tenants.Use("acme"))
+        {
+            Assert.Equal("Teade: {{title}}", (await env.Templates.ResolveAsync("alert", NotificationChannelType.Email, "et-EE"))!.Subject);
+            Assert.Equal("Alert: {{title}}", (await env.Templates.ResolveAsync("alert", NotificationChannelType.Email, "de"))!.Subject);
+            Assert.Empty(await env.Templates.ListAsync());   // the tenant's own only
+
+            await env.Templates.UpsertAsync(new NotificationTemplate("alert", NotificationChannelType.Email, "", "Acme alert: {{title}}", "{{title}}"));
+            Assert.Equal("Acme alert: {{title}}", (await env.Templates.ResolveAsync("alert", NotificationChannelType.Email, "de"))!.Subject);
+            Assert.Equal([NotificationChannelType.Email, NotificationChannelType.Sms], env.Notifications.Channels.Order());
+        }
+    }
+
+    [Fact]
     public async Task Templates_resolve_by_locale_with_language_and_invariant_fallback_and_are_tenant_owned()
     {
         await using var env = new Env();

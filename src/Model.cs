@@ -19,6 +19,9 @@ public enum NotificationStatus
 /// <summary>A tenant-owned template. Authoring is out of scope for Signal (Kiln/Canvas own that later); Signal resolves key + locale + data into a message.</summary>
 public sealed record NotificationTemplate(string Key, NotificationChannelType Channel, string Locale, string? Subject, string Body, bool IsHtml = false);
 
+/// <summary>A template the product ships (registered with <c>AddSignalTemplate</c>), used when the tenant has none of its own for that key.</summary>
+public sealed record ProductTemplate(NotificationTemplate Template);
+
 public sealed class NotificationRequest
 {
     public required NotificationChannelType Channel { get; init; }

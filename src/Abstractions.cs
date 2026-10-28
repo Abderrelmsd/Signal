@@ -16,8 +16,19 @@ public interface INotificationChannel
 
 public interface INotificationService
 {
+    /// <summary>The channels this instance can send on (a request for another is refused).</summary>
+    IReadOnlyCollection<NotificationChannelType> Channels { get; }
+
     /// <summary>Renders the tenant's template and queues the notification durably in Relay. Acts on the ambient Bedrock tenant.</summary>
     Task<NotificationRecord> SendAsync(NotificationRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// As <see cref="SendAsync"/>, inside the caller's transaction: the notification and its Relay message are written on
+    /// <paramref name="connection"/> (the tenant's cluster) and commit or roll back with the caller's change. Needs
+    /// <see cref="SignalOptions.RelayTable"/> (the cluster's Relay table).
+    /// </summary>
+    Task<NotificationRecord> SendInTransactionAsync(Npgsql.NpgsqlConnection connection, Npgsql.NpgsqlTransaction? transaction, NotificationRequest request,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>Queryable delivery status per notification (Atrium surfaces this).</summary>
