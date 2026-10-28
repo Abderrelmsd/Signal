@@ -95,7 +95,7 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
 
         // Idempotent: a repeated key inserts nothing and sends nothing (the original stands).
         await using (var insert = new Npgsql.NpgsqlCommand(
-            $"""INSERT INTO {o.NotificationsTable} ("Id", "TenantId", "Channel", "TemplateKey", "Recipient", "Status", "Attempts", "CreatedAt", "UpdatedAt", "IdempotencyKey") """ +
+            $"""INSERT INTO {o.NotificationsTable} ("Id", tenant_id, "Channel", "TemplateKey", "Recipient", "Status", "Attempts", "CreatedAt", "UpdatedAt", "IdempotencyKey") """ +
             "VALUES (@id, @tenant, @channel, @template, @recipient, @status, 0, @at, @at, @key) ON CONFLICT DO NOTHING", connection, transaction))
         {
             insert.Parameters.AddWithValue("id", row.Id);
