@@ -31,6 +31,24 @@ public interface INotificationService
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Messages that belong to no tenant: account e-mails such as a password reset or an address confirmation, sent before the
+/// person has (or is signed in to) any tenant. Only the product's templates (<c>AddSignalTemplate</c>) are used, never a
+/// tenant's; in-app is refused (an inbox belongs to a tenant). The notification is recorded in the system context under
+/// <see cref="SystemTenantId"/> and delivered through Relay like any other.
+/// </summary>
+public interface ISystemNotificationService
+{
+    /// <summary>The tenant id system messages are recorded under: no real tenant (tenant ids are never this value).</summary>
+    const string SystemTenantId = "_system";
+
+    /// <summary>Renders the product template and queues the message durably. Idempotency keys are scoped to system messages.</summary>
+    Task<NotificationRecord> SendAsync(NotificationRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>A system message's status (system messages are not visible through a tenant's <see cref="INotificationStatus"/>).</summary>
+    Task<NotificationRecord?> GetAsync(Guid notificationId, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Queryable delivery status per notification (Atrium surfaces this).</summary>
 public interface INotificationStatus
 {

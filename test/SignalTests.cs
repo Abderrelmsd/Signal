@@ -562,3 +562,98 @@ public class SchemaTests
             Assert.Contains($"ALTER TABLE \"public\".\"{table}\" FORCE ROW LEVEL SECURITY", script);
     }
 }
+
+public class SystemMessageTests
+{
+    private static readonly NotificationTemplate Reset = new("account.password_reset", NotificationChannelType.Email, "", "Reset your password", "<a href=\"{{link}}\">Reset</a>", true);
+    private static readonly NotificationTemplate ResetEt = new("account.password_reset", NotificationChannelType.Email, "et", "Lähtesta parool", "<a href=\"{{link}}\">Lähtesta</a>", true);
+
+    private static Env Make() => new(more: s => { s.AddSignalTemplate(Reset); s.AddSignalTemplate(ResetEt); });
+
+    private static NotificationRequest ResetFor(string to = "ada@example.com", string? locale = null, string? key = null) => new()
+    {
+        Channel = NotificationChannelType.Email, TemplateKey = "account.password_reset", Recipient = to, Locale = locale, IdempotencyKey = key,
+        Data = new JsonObject { ["link"] = "https://app.test/reset?t=1" },
+    };
+
+    [Fact]
+    public async Task A_system_message_is_sent_without_a_tenant_from_the_product_template_and_tracked_apart_from_tenants()
+    {
+        await using var env = Make();
+        var system = env.Sp.GetRequiredService<ISystemNotificationService>();
+
+        var queued = await system.SendAsync(ResetFor(locale: "et-EE"));
+        Assert.Equal((ISystemNotificationService.SystemTenantId, NotificationStatus.Queued), (queued.TenantId, queued.Status));
+        await env.Drain();
+
+        var msg = Assert.Single(env.Email.Sent);
+        Assert.Equal(("Lähtesta parool", "<a href=\"https://app.test/reset?t=1\">Lähtesta</a>"), (msg.Subject, msg.Body));
+        Assert.Equal(NotificationStatus.Sent, (await system.GetAsync(queued.Id))!.Status);
+
+        await env.Seed();
+        using var _ = env.Tenants.Use("acme");
+        Assert.Empty(await env.Status.ListAsync());                 // a tenant never sees system messages
+        Assert.Null(await env.Status.GetAsync(queued.Id));
+    }
+
+    [Fact]
+    public async Task System_messages_are_idempotent_by_key_and_never_use_a_tenants_template()
+    {
+        await using var env = Make();
+        var system = env.Sp.GetRequiredService<ISystemNotificationService>();
+        using (env.Tenants.Use("acme"))
+            await env.Templates.UpsertAsync(new NotificationTemplate("account.password_reset", NotificationChannelType.Email, "", "TENANT", "TENANT"));
+
+        var a = await system.SendAsync(ResetFor(key: "reset-1"));
+        var b = await system.SendAsync(ResetFor(key: "reset-1"));
+        Assert.Equal(a.Id, b.Id);
+        await env.Drain();
+        Assert.Equal("Reset your password", Assert.Single(env.Email.Sent).Subject);
+    }
+
+    [Fact]
+    public async Task System_messages_refuse_in_app_unknown_templates_and_bad_recipients()
+    {
+        await using var env = new Env(inApp: true, more: s => s.AddSignalTemplate(Reset));
+        var system = env.Sp.GetRequiredService<ISystemNotificationService>();
+        await Assert.ThrowsAsync<ChannelNotConfiguredException>(() => system.SendAsync(new NotificationRequest { Channel = NotificationChannelType.InApp, TemplateKey = "x", Recipient = "u1" }));
+        await Assert.ThrowsAsync<TemplateNotFoundException>(() => system.SendAsync(new NotificationRequest { Channel = NotificationChannelType.Email, TemplateKey = "nope", Recipient = "a@b.co" }));
+        await Assert.ThrowsAsync<InvalidRecipientException>(() => system.SendAsync(ResetFor(to: "not-an-email")));
+        Assert.Equal(0, (await env.RelayAdmin.GetStatsAsync()).Pending);
+    }
+
+    [Fact]
+    public async Task Sender_name_and_reply_to_travel_with_the_message_and_reach_the_smtp_headers()
+    {
+        await using var env = new Env();
+        await env.Seed();
+        using var _ = env.Tenants.Use("acme");
+        var request = Env.Welcome();
+        await env.Notifications.SendAsync(new NotificationRequest
+        {
+            Channel = request.Channel, TemplateKey = request.TemplateKey, Recipient = request.Recipient, Data = request.Data,
+            SenderName = "Acme OÜ via Example\r\nBcc: x@y.z", ReplyTo = "support+t42@mail.test",
+        });
+        await env.Drain();
+        var msg = Assert.Single(env.Email.Sent);
+        Assert.Equal(("Acme OÜ via Example Bcc: x@y.z", "support+t42@mail.test"), (msg.SenderName, msg.ReplyTo)); // no header injection
+
+        var smtp = new SmtpEmailChannel(new SmtpOptions { Host = "smtp.test", FromAddress = "no-reply@mail.test", FromName = "Example" }, new CapturingSmtp(out var sent));
+        await smtp.SendAsync(msg, default);
+        Assert.Equal(("no-reply@mail.test", "Acme OÜ via Example Bcc: x@y.z", "support+t42@mail.test"), (sent[0].From!.Address, sent[0].From!.DisplayName, sent[0].ReplyToList.Single().Address));
+        await smtp.SendAsync(msg with { SenderName = null, ReplyTo = null }, default);
+        Assert.Equal(("Example", 0), (sent[1].From!.DisplayName, sent[1].ReplyToList.Count));
+
+        await Assert.ThrowsAsync<InvalidReplyToException>(() => env.Notifications.SendAsync(new NotificationRequest
+            { Channel = request.Channel, TemplateKey = request.TemplateKey, Recipient = request.Recipient, Data = request.Data, ReplyTo = "nope" }));
+        await Assert.ThrowsAsync<InvalidReplyToException>(() => env.Notifications.SendAsync(new NotificationRequest
+            { Channel = NotificationChannelType.Sms, TemplateKey = "otp", Recipient = "+3725551234", Data = new JsonObject { ["code"] = "1" }, ReplyTo = "a@b.co" }));
+    }
+
+    private sealed class CapturingSmtp : ISmtpTransport
+    {
+        private readonly List<MailMessage> _sent = [];
+        public CapturingSmtp(out List<MailMessage> sent) => sent = _sent;
+        public Task SendAsync(MailMessage message, CancellationToken ct) { _sent.Add(message); return Task.CompletedTask; }
+    }
+}

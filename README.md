@@ -49,6 +49,14 @@ Templates are stored per tenant (`ITemplateStore`). For a request, Signal picks 
 
 **Rendering happens at send time.** What was queued is exactly what gets sent, even if someone edits the template afterwards. Template authoring screens are not part of Signal.
 
+## Messages without a tenant
+
+Some e-mails belong to no tenant: a password reset, or the confirmation of a new account's address. `ISystemNotificationService.SendAsync` sends these. It uses only the product's templates (`AddSignalTemplate`), never a tenant's, and refuses in-app. The message is recorded in the system context under the reserved tenant id `_system`, with its own idempotency keys. A tenant's status queries never see it; read it with `ISystemNotificationService.GetAsync`. Delivery, retries and dead letters are the same as for any other notification.
+
+## Sender name and reply-to
+
+For e-mail, a request can set `SenderName` (the display name, for example "Acme OÜ via Example") and `ReplyTo` (where answers go, for example a routing address for one ticket). The sending address stays the channel's. CR/LF is stripped from the name, and an invalid reply-to address, or a reply-to on another channel, is refused before anything is queued.
+
 ## Reliability
 
 Every notification is a Relay message on destination `signal:{channel}`, so each channel has its own retries with backoff, circuit breaker and dead-letter queue. Errors are classified:

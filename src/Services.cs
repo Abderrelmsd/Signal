@@ -32,18 +32,30 @@ internal sealed class TemplateStore(ISignalUnits units, ITenantContext tenant, I
         tenant.RequireTenantId();
         await using var unit = await units.OpenAsync(false, ct);
         var db = unit.Db;
-        var candidates = new List<string>();
-        var l = Normalize(locale);
-        if (l.Length > 0) { candidates.Add(l); if (l.Contains('-')) candidates.Add(l[..l.IndexOf('-')]); }
-        candidates.Add("");
+        var candidates = Candidates(locale);
         var rows = await db.Templates.Where(x => x.Key == key && x.Channel == channel && candidates.Contains(x.Locale)).ToListAsync(ct);
         foreach (var c in candidates)
             if (rows.FirstOrDefault(r => r.Locale == c) is { } r) return new NotificationTemplate(r.Key, r.Channel, r.Locale, r.Subject, r.Body, r.IsHtml);
         // The tenant has none of its own: the product's template.
+        return ResolveProduct(key, channel, locale);
+    }
+
+    /// <summary>The product's template only (no tenant involved): exact locale, then the language part, then the invariant locale.</summary>
+    internal NotificationTemplate? ResolveProduct(string key, NotificationChannelType channel, string? locale)
+    {
         var product = defaults.Select(d => d.Template).Where(t => t.Key == key && t.Channel == channel).ToList();
-        foreach (var c in candidates)
+        foreach (var c in Candidates(locale))
             if (product.FirstOrDefault(t => Normalize(t.Locale) == c) is { } t) return t;
         return null;
+    }
+
+    private static List<string> Candidates(string? locale)
+    {
+        var candidates = new List<string>();
+        var l = Normalize(locale);
+        if (l.Length > 0) { candidates.Add(l); if (l.Contains('-')) candidates.Add(l[..l.IndexOf('-')]); }
+        candidates.Add("");
+        return candidates;
     }
 
     public async Task<IReadOnlyList<NotificationTemplate>> ListAsync(CancellationToken ct = default)
@@ -120,11 +132,9 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
         var tenantId = tenant.RequireTenantId();
         var channel = _channels.GetValueOrDefault(r.Channel) ?? throw new ChannelNotConfiguredException(r.Channel);
         if (string.IsNullOrWhiteSpace(r.Recipient) || !channel.IsValidRecipient(r.Recipient)) throw new InvalidRecipientException(r.Channel, r.Recipient ?? "");
+        Messages.CheckReplyTo(r);
         var template = await templates.ResolveAsync(r.TemplateKey, r.Channel, r.Locale, ct) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
-        return (tenantId, new RenderedMessage(r.Channel, r.Recipient,
-            template.Subject is null ? null : renderer.Render(template.Subject, r.Data, html: false).ReplaceLineEndings(" "),
-            renderer.Render(template.Body, r.Data, template.IsHtml), template.IsHtml,
-            (r.Data ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => kv.Value!.ToString())));
+        return (tenantId, Messages.Render(renderer, template, r));
     }
 
     public async Task<NotificationRecord> SendAsync(NotificationRequest r, CancellationToken ct = default)
@@ -138,11 +148,9 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
         if (r.IdempotencyKey is not null && await db.Notifications.SingleOrDefaultAsync(n => n.IdempotencyKey == r.IdempotencyKey, ct) is { } existing)
             return Map(existing);
 
+        Messages.CheckReplyTo(r);
         var template = await templates.ResolveAsync(r.TemplateKey, r.Channel, r.Locale, ct) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
-        var message = new RenderedMessage(r.Channel, r.Recipient,
-            template.Subject is null ? null : renderer.Render(template.Subject, r.Data, html: false).ReplaceLineEndings(" "),
-            renderer.Render(template.Body, r.Data, template.IsHtml), template.IsHtml,
-            (r.Data ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => kv.Value!.ToString()));
+        var message = Messages.Render(renderer, template, r);
 
         var now = time.GetUtcNow();
         var row = new NotificationRow
@@ -205,6 +213,73 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
     internal static NotificationRecord Map(NotificationRow r) => new(r.Id, r.TenantId, r.Channel, r.TemplateKey, r.Recipient, r.Status, r.ProviderMessageId, r.Error, r.Attempts, r.CreatedAt, r.UpdatedAt, r.IdempotencyKey);
 }
 
+/// <summary>Checks and rendering shared by tenant and system sends.</summary>
+internal static class Messages
+{
+    public static void CheckReplyTo(NotificationRequest r)
+    {
+        if (r.ReplyTo is null) return;
+        if (r.Channel != NotificationChannelType.Email || r.ReplyTo.Length > 320 || r.ReplyTo.Any(char.IsControl)
+            || !System.Net.Mail.MailAddress.TryCreate(r.ReplyTo, out var a) || a.Address != r.ReplyTo.Trim())
+            throw new InvalidReplyToException(r.ReplyTo);
+    }
+
+    public static RenderedMessage Render(ITemplateRenderer renderer, NotificationTemplate template, NotificationRequest r) => new(r.Channel, r.Recipient,
+        template.Subject is null ? null : renderer.Render(template.Subject, r.Data, html: false).ReplaceLineEndings(" "),
+        renderer.Render(template.Body, r.Data, template.IsHtml), template.IsHtml,
+        (r.Data ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => kv.Value!.ToString()),
+        string.IsNullOrWhiteSpace(r.SenderName) ? null : r.SenderName.ReplaceLineEndings(" ").Trim(), r.ReplyTo?.Trim());
+}
+
+/// <summary>Messages without a tenant (account e-mails): product templates, recorded in the system context.</summary>
+internal sealed class SystemNotificationService(ISignalUnits units, ITemplateStore templates, ITemplateRenderer renderer, IRelayOutbox outbox,
+    IEnumerable<INotificationChannel> channels, TimeProvider time) : ISystemNotificationService
+{
+    private readonly Dictionary<NotificationChannelType, INotificationChannel> _channels = channels.ToDictionary(c => c.Channel);
+
+    public async Task<NotificationRecord> SendAsync(NotificationRequest r, CancellationToken ct = default)
+    {
+        if (r.Channel == NotificationChannelType.InApp) throw new ChannelNotConfiguredException(r.Channel); // an inbox belongs to a tenant
+        var channel = _channels.GetValueOrDefault(r.Channel) ?? throw new ChannelNotConfiguredException(r.Channel);
+        if (string.IsNullOrWhiteSpace(r.Recipient) || !channel.IsValidRecipient(r.Recipient)) throw new InvalidRecipientException(r.Channel, r.Recipient ?? "");
+        Messages.CheckReplyTo(r);
+        var store = templates as TemplateStore ?? throw new InvalidOperationException("System messages need Signal's template store.");
+        var template = store.ResolveProduct(r.TemplateKey, r.Channel, r.Locale) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
+        var message = Messages.Render(renderer, template, r);
+
+        const string system = ISystemNotificationService.SystemTenantId;
+        await using var unit = await units.OpenAsync(true, ct);
+        var db = unit.Db;
+        if (r.IdempotencyKey is not null
+            && await db.Notifications.SingleOrDefaultAsync(n => n.TenantId == system && n.IdempotencyKey == r.IdempotencyKey, ct) is { } existing)
+            return NotificationService.Map(existing);
+
+        var now = time.GetUtcNow();
+        var row = new NotificationRow
+        {
+            Id = Guid.NewGuid(), TenantId = system, Channel = r.Channel, TemplateKey = r.TemplateKey, Recipient = r.Recipient,
+            Status = NotificationStatus.Queued, CreatedAt = now, UpdatedAt = now, IdempotencyKey = r.IdempotencyKey,
+        };
+        db.Notifications.Add(row);
+        await db.SaveChangesAsync(ct);
+        await unit.CommitAsync(ct);
+
+        await outbox.EnqueueAsync(new RelayEnvelope
+        {
+            Destination = SignalDestination.DestinationFor(r.Channel), MessageId = row.Id,
+            Payload = JsonSerializer.SerializeToUtf8Bytes(new SignalJob(row.Id, system, message)),
+        }, ct);
+        return NotificationService.Map(row);
+    }
+
+    public async Task<NotificationRecord?> GetAsync(Guid notificationId, CancellationToken ct = default)
+    {
+        await using var unit = await units.OpenAsync(true, ct);
+        var row = await unit.Db.Notifications.SingleOrDefaultAsync(n => n.Id == notificationId && n.TenantId == ISystemNotificationService.SystemTenantId, ct);
+        return row is null ? null : NotificationService.Map(row);
+    }
+}
+
 /// <summary>Relay destination family <c>signal:{channel}</c>: one breaker and dead-letter queue per channel.</summary>
 internal sealed class SignalDestination(ISignalUnits units, IEnumerable<INotificationChannel> channels, ITenantContextAccessor tenants, TimeProvider time,
     ILogger<SignalDestination> logger) : IRelayDestination
@@ -219,22 +294,22 @@ internal sealed class SignalDestination(ISignalUnits units, IEnumerable<INotific
     public async Task DeliverAsync(RelayMessage m, CancellationToken ct)
     {
         var job = JsonSerializer.Deserialize<SignalJob>(m.Payload) ?? throw new RelayPermanentFailureException("Unreadable Signal job.");
-        using var _ = tenants.Use(job.TenantId);
+        using var _ = IsSystem(job) ? null : tenants.Use(job.TenantId);
         if (!_channels.TryGetValue(job.Message.Channel, out var channel)) throw new InvalidOperationException($"No {job.Message.Channel} channel is configured on this instance.");
 
         try
         {
             var result = await channel.SendAsync(job.Message, ct);
-            await Update(job.NotificationId, m.Attempts, r => { r.Status = NotificationStatus.Sent; r.ProviderMessageId = result.ProviderMessageId; r.Error = null; }, ct);
+            await Update(job, m.Attempts, r => { r.Status = NotificationStatus.Sent; r.ProviderMessageId = result.ProviderMessageId; r.Error = null; }, ct);
         }
         catch (ChannelPermanentException ex)
         {
-            await Update(job.NotificationId, m.Attempts, r => { r.Status = NotificationStatus.Failed; r.Error = ex.Message; }, CancellationToken.None);
+            await Update(job, m.Attempts, r => { r.Status = NotificationStatus.Failed; r.Error = ex.Message; }, CancellationToken.None);
             throw new RelayPermanentFailureException(ex.Message, ex);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            await Update(job.NotificationId, m.Attempts, r => r.Error = $"{ex.GetType().Name}: {ex.Message}", CancellationToken.None); // still Queued; Relay retries
+            await Update(job, m.Attempts, r => r.Error = $"{ex.GetType().Name}: {ex.Message}", CancellationToken.None); // still Queued; Relay retries
             throw;
         }
     }
@@ -243,13 +318,16 @@ internal sealed class SignalDestination(ISignalUnits units, IEnumerable<INotific
     {
         var job = JsonSerializer.Deserialize<SignalJob>(m.Payload);
         if (job is null) return;
-        using var _ = tenants.Use(job.TenantId);
-        await Update(job.NotificationId, m.Attempts, r => { r.Status = NotificationStatus.Failed; r.Error = reason; }, ct);
+        using var _ = IsSystem(job) ? null : tenants.Use(job.TenantId);
+        await Update(job, m.Attempts, r => { r.Status = NotificationStatus.Failed; r.Error = reason; }, ct);
     }
 
-    private async Task Update(Guid id, int attempts, Action<NotificationRow> change, CancellationToken ct)
+    private static bool IsSystem(SignalJob job) => job.TenantId == ISystemNotificationService.SystemTenantId;
+
+    private async Task Update(SignalJob job, int attempts, Action<NotificationRow> change, CancellationToken ct)
     {
-        await using var unit = await units.OpenAsync(false, ct);
+        var id = job.NotificationId;
+        await using var unit = await units.OpenAsync(IsSystem(job), ct);
         var db = unit.Db;
         var row = await db.Notifications.SingleOrDefaultAsync(n => n.Id == id, ct);
         if (row is null) { logger.LogWarning("Notification {Id} vanished before its status could be updated", id); return; }

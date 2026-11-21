@@ -33,10 +33,15 @@ public sealed class NotificationRequest
     public string? Locale { get; init; }
     /// <summary>Repeating a request with the same key returns the original notification instead of sending again.</summary>
     public string? IdempotencyKey { get; init; }
+    /// <summary>E-mail: the sender's display name for this message (e.g. "Acme OÜ via Example"); the address stays the channel's.</summary>
+    public string? SenderName { get; init; }
+    /// <summary>E-mail: where replies go (e.g. a routing address for a ticket). Must be a valid address.</summary>
+    public string? ReplyTo { get; init; }
 }
 
 /// <summary>A fully rendered message as handed to a channel adapter.</summary>
-public sealed record RenderedMessage(NotificationChannelType Channel, string Recipient, string? Subject, string Body, bool IsHtml, IReadOnlyDictionary<string, string> Data);
+public sealed record RenderedMessage(NotificationChannelType Channel, string Recipient, string? Subject, string Body, bool IsHtml, IReadOnlyDictionary<string, string> Data,
+    string? SenderName = null, string? ReplyTo = null);
 
 public sealed record NotificationRecord(
     Guid Id, string TenantId, NotificationChannelType Channel, string TemplateKey, string Recipient, NotificationStatus Status,
@@ -59,6 +64,7 @@ public sealed class TemplateNotFoundException(string key, NotificationChannelTyp
     : SignalException($"No {channel} template '{key}' (locale '{locale ?? "-"}') exists for this tenant.");
 public sealed class MissingTemplateVariableException(string variable) : SignalException($"The template uses '{{{{{variable}}}}}' but no such value was provided.");
 public sealed class InvalidRecipientException(NotificationChannelType channel, string recipient) : SignalException($"'{recipient}' is not a valid {channel} recipient.");
+public sealed class InvalidReplyToException(string replyTo) : SignalException($"'{replyTo}' is not a valid reply-to address.");
 public sealed class ChannelNotConfiguredException(NotificationChannelType channel) : SignalException($"No {channel} channel is configured.");
 
 /// <summary>Throw from a channel when retrying can't help (bad address, unregistered device…). Anything else is treated as transient.</summary>

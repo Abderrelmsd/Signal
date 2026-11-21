@@ -25,6 +25,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<NotificationService>();
         services.TryAddSingleton<INotificationService>(sp => sp.GetRequiredService<NotificationService>());
         services.TryAddSingleton<INotificationStatus>(sp => sp.GetRequiredService<NotificationService>());
+        services.TryAddSingleton<ISystemNotificationService, SystemNotificationService>();
         services.AddSingleton<IRelayDestination, SignalDestination>();
         return services;
     }

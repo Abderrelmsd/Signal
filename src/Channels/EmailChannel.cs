@@ -64,11 +64,12 @@ public sealed class SmtpEmailChannel(SmtpOptions options, ISmtpTransport? transp
         var messageId = $"<{Guid.NewGuid():N}@{domain}>";
         var mail = new MailMessage
         {
-            From = new MailAddress(options.FromAddress, options.FromName),
+            From = new MailAddress(options.FromAddress, m.SenderName ?? options.FromName),
             Subject = (m.Subject ?? "").ReplaceLineEndings(" "), // no header injection through subjects
             Body = m.Body, IsBodyHtml = m.IsHtml,
         };
         mail.To.Add(new MailAddress(m.Recipient));
+        if (m.ReplyTo is not null) mail.ReplyToList.Add(new MailAddress(m.ReplyTo));
         mail.Headers.Add("Message-ID", messageId);
         if (options.SesConfigurationSet is not null) mail.Headers.Add("X-SES-CONFIGURATION-SET", options.SesConfigurationSet);
         return (mail, messageId);
