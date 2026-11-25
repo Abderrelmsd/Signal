@@ -26,7 +26,8 @@ internal sealed class InMemorySignalDb(InMemoryDatabaseRoot root, string name, I
 {
     private SignalDb Make(ITenantContext t) => new(new DbContextOptionsBuilder<SignalDb>().UseInMemoryDatabase(name, root).AddInterceptors(new TenantSaveChangesInterceptor(t)).Options, t);
     public SignalDb CreateTenant() => Make(ambient);
-    public SignalDb CreateSystem() => Make(FixedTenantContext.System);
+    // As Bedrock: a system context only inside an explicit system scope.
+    public SignalDb CreateSystem() => ambient.IsSystem ? Make(FixedTenantContext.System) : throw new TenantViolationException("System contexts require ITenantContextAccessor.UseSystem().");
 }
 
 public sealed class FakeChannel(NotificationChannelType type) : INotificationChannel

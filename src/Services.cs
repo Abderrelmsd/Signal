@@ -84,8 +84,8 @@ internal sealed class TemplateStore(ISignalUnits units, ITenantContext tenant, I
 }
 
 internal sealed class NotificationService(ISignalUnits units, ITemplateStore templates, ITemplateRenderer renderer, IRelayOutbox outbox,
-    IEnumerable<INotificationChannel> channels, ITenantContext tenant, TimeProvider time, Microsoft.Extensions.Options.IOptions<SignalOptions> options)
-    : INotificationService, INotificationStatus
+    IEnumerable<INotificationChannel> channels, ITenantContext tenant, ITenantContextAccessor tenants, TimeProvider time,
+    Microsoft.Extensions.Options.IOptions<SignalOptions> options) : INotificationService, INotificationStatus
 {
     private readonly Dictionary<NotificationChannelType, INotificationChannel> _channels = channels.ToDictionary(c => c.Channel);
 
@@ -197,6 +197,7 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
     public async Task<bool> RecordProviderStatusAsync(string providerMessageId, NotificationStatus status, string? error = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(providerMessageId)) return false;
+        using var scope = tenants.UseSystem(); // provider callbacks arrive without a tenant
         await using var unit = await units.OpenAsync(true, ct);
         var db = unit.Db;
         var row = await db.Notifications.SingleOrDefaultAsync(n => n.ProviderMessageId == providerMessageId, ct);
@@ -233,7 +234,7 @@ internal static class Messages
 
 /// <summary>Messages without a tenant (account e-mails): product templates, recorded in the system context.</summary>
 internal sealed class SystemNotificationService(ISignalUnits units, ITemplateStore templates, ITemplateRenderer renderer, IRelayOutbox outbox,
-    IEnumerable<INotificationChannel> channels, TimeProvider time) : ISystemNotificationService
+    IEnumerable<INotificationChannel> channels, ITenantContextAccessor tenants, TimeProvider time) : ISystemNotificationService
 {
     private readonly Dictionary<NotificationChannelType, INotificationChannel> _channels = channels.ToDictionary(c => c.Channel);
 
@@ -248,6 +249,7 @@ internal sealed class SystemNotificationService(ISignalUnits units, ITemplateSto
         var message = Messages.Render(renderer, template, r);
 
         const string system = ISystemNotificationService.SystemTenantId;
+        using var scope = tenants.UseSystem(); // Bedrock opens system contexts only in an explicit system scope
         await using var unit = await units.OpenAsync(true, ct);
         var db = unit.Db;
         if (r.IdempotencyKey is not null
@@ -274,6 +276,7 @@ internal sealed class SystemNotificationService(ISignalUnits units, ITemplateSto
 
     public async Task<NotificationRecord?> GetAsync(Guid notificationId, CancellationToken ct = default)
     {
+        using var scope = tenants.UseSystem();
         await using var unit = await units.OpenAsync(true, ct);
         var row = await unit.Db.Notifications.SingleOrDefaultAsync(n => n.Id == notificationId && n.TenantId == ISystemNotificationService.SystemTenantId, ct);
         return row is null ? null : NotificationService.Map(row);
@@ -294,7 +297,7 @@ internal sealed class SignalDestination(ISignalUnits units, IEnumerable<INotific
     public async Task DeliverAsync(RelayMessage m, CancellationToken ct)
     {
         var job = JsonSerializer.Deserialize<SignalJob>(m.Payload) ?? throw new RelayPermanentFailureException("Unreadable Signal job.");
-        using var _ = IsSystem(job) ? null : tenants.Use(job.TenantId);
+        using var _ = IsSystem(job) ? tenants.UseSystem() : tenants.Use(job.TenantId);
         if (!_channels.TryGetValue(job.Message.Channel, out var channel)) throw new InvalidOperationException($"No {job.Message.Channel} channel is configured on this instance.");
 
         try
@@ -318,7 +321,7 @@ internal sealed class SignalDestination(ISignalUnits units, IEnumerable<INotific
     {
         var job = JsonSerializer.Deserialize<SignalJob>(m.Payload);
         if (job is null) return;
-        using var _ = IsSystem(job) ? null : tenants.Use(job.TenantId);
+        using var _ = IsSystem(job) ? tenants.UseSystem() : tenants.Use(job.TenantId);
         await Update(job, m.Attempts, r => { r.Status = NotificationStatus.Failed; r.Error = reason; }, ct);
     }
 
