@@ -133,6 +133,7 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
         var channel = _channels.GetValueOrDefault(r.Channel) ?? throw new ChannelNotConfiguredException(r.Channel);
         if (string.IsNullOrWhiteSpace(r.Recipient) || !channel.IsValidRecipient(r.Recipient)) throw new InvalidRecipientException(r.Channel, r.Recipient ?? "");
         Messages.CheckReplyTo(r);
+        Messages.CheckAttachments(r);
         var template = await templates.ResolveAsync(r.TemplateKey, r.Channel, r.Locale, ct) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
         return (tenantId, Messages.Render(renderer, template, r));
     }
@@ -149,6 +150,7 @@ internal sealed class NotificationService(ISignalUnits units, ITemplateStore tem
             return Map(existing);
 
         Messages.CheckReplyTo(r);
+        Messages.CheckAttachments(r);
         var template = await templates.ResolveAsync(r.TemplateKey, r.Channel, r.Locale, ct) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
         var message = Messages.Render(renderer, template, r);
 
@@ -225,11 +227,33 @@ internal static class Messages
             throw new InvalidReplyToException(r.ReplyTo);
     }
 
+    private static readonly System.Text.RegularExpressions.Regex MediaType = new(@"^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$",
+        System.Text.RegularExpressions.RegexOptions.CultureInvariant | System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    public static void CheckAttachments(NotificationRequest r)
+    {
+        var files = r.Attachments ?? [];
+        if (files.Count == 0) return;
+        if (r.Channel != NotificationChannelType.Email) throw new InvalidAttachmentException("only e-mail carries files.");
+        if (files.Count > NotificationAttachment.MaxCount) throw new InvalidAttachmentException($"at most {NotificationAttachment.MaxCount} files.");
+        if (files.Sum(f => (long)(f.Content?.Length ?? 0)) > NotificationAttachment.MaxTotalBytes)
+            throw new InvalidAttachmentException($"at most {NotificationAttachment.MaxTotalBytes / (1024 * 1024)} MB in all.");
+        foreach (var f in files)
+        {
+            if (f.Content is null || f.Content.Length == 0) throw new InvalidAttachmentException("a file is empty.");
+            if (string.IsNullOrWhiteSpace(f.FileName) || f.FileName.Length > NotificationAttachment.MaxFileNameLength
+                || f.FileName.Any(c => char.IsControl(c) || c is '/' or '\\' or ':' or '"') || f.FileName.Trim() is "." or "..")
+                throw new InvalidAttachmentException($"'{f.FileName}' is not a safe file name.");
+            if (string.IsNullOrWhiteSpace(f.ContentType) || !MediaType.IsMatch(f.ContentType)) throw new InvalidAttachmentException($"'{f.ContentType}' is not a media type.");
+        }
+    }
+
     public static RenderedMessage Render(ITemplateRenderer renderer, NotificationTemplate template, NotificationRequest r) => new(r.Channel, r.Recipient,
         template.Subject is null ? null : renderer.Render(template.Subject, r.Data, html: false).ReplaceLineEndings(" "),
         renderer.Render(template.Body, r.Data, template.IsHtml), template.IsHtml,
         (r.Data ?? []).Where(kv => kv.Value is JsonValue).ToDictionary(kv => kv.Key, kv => kv.Value!.ToString()),
-        string.IsNullOrWhiteSpace(r.SenderName) ? null : r.SenderName.ReplaceLineEndings(" ").Trim(), r.ReplyTo?.Trim());
+        string.IsNullOrWhiteSpace(r.SenderName) ? null : r.SenderName.ReplaceLineEndings(" ").Trim(), r.ReplyTo?.Trim(),
+        r.Attachments is { Count: > 0 } files ? [.. files] : null);
 }
 
 /// <summary>Messages without a tenant (account e-mails): product templates, recorded in the system context.</summary>
@@ -244,6 +268,7 @@ internal sealed class SystemNotificationService(ISignalUnits units, ITemplateSto
         var channel = _channels.GetValueOrDefault(r.Channel) ?? throw new ChannelNotConfiguredException(r.Channel);
         if (string.IsNullOrWhiteSpace(r.Recipient) || !channel.IsValidRecipient(r.Recipient)) throw new InvalidRecipientException(r.Channel, r.Recipient ?? "");
         Messages.CheckReplyTo(r);
+        Messages.CheckAttachments(r);
         var store = templates as TemplateStore ?? throw new InvalidOperationException("System messages need Signal's template store.");
         var template = store.ResolveProduct(r.TemplateKey, r.Channel, r.Locale) ?? throw new TemplateNotFoundException(r.TemplateKey, r.Channel, r.Locale);
         var message = Messages.Render(renderer, template, r);

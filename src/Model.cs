@@ -37,11 +37,27 @@ public sealed class NotificationRequest
     public string? SenderName { get; init; }
     /// <summary>E-mail: where replies go (e.g. a routing address for a ticket). Must be a valid address.</summary>
     public string? ReplyTo { get; init; }
+    /// <summary>
+    /// E-mail: files sent with the message (an invoice's PDF and e-invoice XML). They travel with the queued message, so keep them
+    /// small: at most <see cref="NotificationAttachment.MaxCount"/> files and <see cref="NotificationAttachment.MaxTotalBytes"/> in all.
+    /// </summary>
+    public IReadOnlyList<NotificationAttachment> Attachments { get; init; } = [];
 }
+
+/// <summary>A file sent with an e-mail: its name as the recipient sees it, its media type and its bytes.</summary>
+public sealed record NotificationAttachment(string FileName, string ContentType, byte[] Content)
+{
+    public const int MaxCount = 10;
+    public const int MaxTotalBytes = 10 * 1024 * 1024;
+    public const int MaxFileNameLength = 120;
+}
+
+/// <summary>Attachments on a channel other than e-mail, too many or too large, or with an unsafe name or media type.</summary>
+public sealed class InvalidAttachmentException(string reason) : SignalException($"The attachments are refused: {reason}");
 
 /// <summary>A fully rendered message as handed to a channel adapter.</summary>
 public sealed record RenderedMessage(NotificationChannelType Channel, string Recipient, string? Subject, string Body, bool IsHtml, IReadOnlyDictionary<string, string> Data,
-    string? SenderName = null, string? ReplyTo = null);
+    string? SenderName = null, string? ReplyTo = null, IReadOnlyList<NotificationAttachment>? Attachments = null);
 
 public sealed record NotificationRecord(
     Guid Id, string TenantId, NotificationChannelType Channel, string TemplateKey, string Recipient, NotificationStatus Status,

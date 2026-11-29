@@ -651,6 +651,53 @@ public class SystemMessageTests
             { Channel = NotificationChannelType.Sms, TemplateKey = "otp", Recipient = "+3725551234", Data = new JsonObject { ["code"] = "1" }, ReplyTo = "a@b.co" }));
     }
 
+    [Fact]
+    public async Task Attachments_travel_with_the_queued_email_and_are_checked_before_it_is_queued()
+    {
+        await using var env = new Env();
+        await env.Seed();
+        using var _ = env.Tenants.Use("acme");
+        var request = Env.Welcome();
+        var pdf = new NotificationAttachment("Arve 2026-0042.pdf", "application/pdf", "%PDF-1.7 test"u8.ToArray());
+        var xml = new NotificationAttachment("Arve 2026-0042.xml", "application/xml", "<Invoice/>"u8.ToArray());
+        await env.Notifications.SendAsync(new NotificationRequest
+        {
+            Channel = request.Channel, TemplateKey = request.TemplateKey, Recipient = request.Recipient, Data = request.Data, Attachments = [pdf, xml],
+        });
+        await env.Drain();
+        var msg = Assert.Single(env.Email.Sent);
+        Assert.Equal(["Arve 2026-0042.pdf", "Arve 2026-0042.xml"], msg.Attachments!.Select(a => a.FileName));
+        Assert.Equal(pdf.Content, msg.Attachments![0].Content); // through the outbox and back, byte for byte
+
+        var files = new List<(string, string, long)>();
+        var smtp = new SmtpEmailChannel(new SmtpOptions { Host = "smtp.test", FromAddress = "no-reply@mail.test" }, new AttachmentsSmtp(files));
+        await smtp.SendAsync(msg, default);
+        Assert.Equal([("Arve 2026-0042.pdf", "application/pdf", pdf.Content.Length), ("Arve 2026-0042.xml", "application/xml", xml.Content.Length)], files);
+
+        NotificationRequest With(params NotificationAttachment[] files) => new()
+        {
+            Channel = request.Channel, TemplateKey = request.TemplateKey, Recipient = request.Recipient, Data = request.Data, Attachments = files,
+        };
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With(pdf with { FileName = "../../etc/passwd" })));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With(pdf with { FileName = "a\r\nb.pdf" })));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With(pdf with { ContentType = "application/pdf\r\nX: y" })));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With(pdf with { Content = [] })));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With([.. Enumerable.Repeat(pdf, NotificationAttachment.MaxCount + 1)])));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(With(pdf with { Content = new byte[NotificationAttachment.MaxTotalBytes + 1] })));
+        await Assert.ThrowsAsync<InvalidAttachmentException>(() => env.Notifications.SendAsync(new NotificationRequest
+            { Channel = NotificationChannelType.Sms, TemplateKey = "otp", Recipient = "+3725551234", Data = new JsonObject { ["code"] = "1" }, Attachments = [pdf] }));
+    }
+
+    /// <summary>Notes each attachment while the message is open (the channel disposes it, streams included, once sent).</summary>
+    private sealed class AttachmentsSmtp(List<(string Name, string MediaType, long Length)> files) : ISmtpTransport
+    {
+        public Task SendAsync(MailMessage message, CancellationToken ct)
+        {
+            files.AddRange(message.Attachments.Select(a => (a.Name!, a.ContentType.MediaType, a.ContentStream.Length)));
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class CapturingSmtp : ISmtpTransport
     {
         private readonly List<MailMessage> _sent = [];

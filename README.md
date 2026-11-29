@@ -57,6 +57,19 @@ Some e-mails belong to no tenant: a password reset, or the confirmation of a new
 
 For e-mail, a request can set `SenderName` (the display name, for example "Acme OÜ via Example") and `ReplyTo` (where answers go, for example a routing address for one ticket). The sending address stays the channel's. CR/LF is stripped from the name, and an invalid reply-to address, or a reply-to on another channel, is refused before anything is queued.
 
+## Attachments
+
+An e-mail can carry files, for example an invoice's PDF and its e-invoice XML: `NotificationRequest.Attachments` takes a list of `NotificationAttachment(FileName, ContentType, Content)`.
+
+The files travel with the queued message, so they reach the channel exactly as they were sent. Limits:
+- at most 10 files and 10 MB in all;
+- e-mail only;
+- every file non-empty;
+- names without path separators or control characters;
+- a well-formed media type.
+
+A request outside these limits throws `InvalidAttachmentException` before anything is queued. For larger files, send a link instead.
+
 ## Reliability
 
 Every notification is a Relay message on destination `signal:{channel}`, so each channel has its own retries with backoff, circuit breaker and dead-letter queue. Errors are classified:

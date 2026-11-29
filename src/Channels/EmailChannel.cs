@@ -70,6 +70,10 @@ public sealed class SmtpEmailChannel(SmtpOptions options, ISmtpTransport? transp
         };
         mail.To.Add(new MailAddress(m.Recipient));
         if (m.ReplyTo is not null) mail.ReplyToList.Add(new MailAddress(m.ReplyTo));
+        foreach (var file in m.Attachments ?? [])
+        {
+            mail.Attachments.Add(new Attachment(new MemoryStream(file.Content, writable: false), file.FileName, file.ContentType));
+        }
         mail.Headers.Add("Message-ID", messageId);
         if (options.SesConfigurationSet is not null) mail.Headers.Add("X-SES-CONFIGURATION-SET", options.SesConfigurationSet);
         return (mail, messageId);
