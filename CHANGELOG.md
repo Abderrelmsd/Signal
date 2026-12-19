@@ -6,7 +6,7 @@ All notable changes to Signal are recorded here. The format follows [Keep a Chan
 
 ### Changed
 
-- NuGet package ID is now `abderrelmsd.Signal` (the `abderrelmsd.` prefix avoids clashes on nuget.org). Namespaces and assembly names are unchanged. Packages come from nuget.org, so the GitHub Packages feed and its sign-in are gone from `nuget.config` and CI.
+- NuGet package ID is now `Abderrelmsd.Signal` (the `Abderrelmsd.` prefix avoids clashes on nuget.org). Namespaces and assembly names are unchanged. Packages come from nuget.org, so the GitHub Packages feed and its sign-in are gone from `nuget.config` and CI.
 
 ### Added
 

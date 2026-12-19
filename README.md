@@ -7,7 +7,7 @@ Use it to send "welcome" emails, verification texts, push alerts and in-app mess
 ## Install
 
 ```bash
-dotnet add package abderrelmsd.Signal
+dotnet add package Abderrelmsd.Signal
 ```
 
 ## Quick start
