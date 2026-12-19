@@ -4,6 +4,7 @@
     <PackageProjectUrl>https://github.com/Abderrelmsd/Signal</PackageProjectUrl>
     <PackageId>Signal</PackageId>
     <Description>Multi-channel notifications (email, SMS, push, in-app) on Relay: per-tenant templates via Bedrock, Twilio/FCM/SMTP adapters, queryable delivery status.</Description>
+    <PackageTags>dotnet;csharp;notifications;email;sms;push-notifications;multi-tenant</PackageTags>
     <RootNamespace>Signal</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
