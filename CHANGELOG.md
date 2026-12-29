@@ -6,6 +6,7 @@ All notable changes to Signal are recorded here. The format follows [Keep a Chan
 
 ### Changed
 
+- Requires .NET 11 (was .NET 10), with the newest stable libraries; the package version is 0.5.0.
 - NuGet package ID is now `Abderrelmsd.Signal` (the `Abderrelmsd.` prefix avoids clashes on nuget.org). Namespaces and assembly names are unchanged. Packages come from nuget.org, so the GitHub Packages feed and its sign-in are gone from `nuget.config` and CI.
 
 ### Added
